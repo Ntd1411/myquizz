@@ -40,18 +40,22 @@ test('socket token expires after one hour and rejects expired token', () => {
   assert.throws(() => jwt.verify(token, env.SOCKET_JWT_SECRET, { clockTimestamp: decoded.exp + 1 }))
 })
 
-test('guest history token is signed, expires and rejects a socket token', () => {
+test('guest session token helper generates random base64url token, hashes with SHA-256 and sets TTL', () => {
   const socket = load('modules/game/socket.middleware.ts', {
     ...envMock,
     './game.cache.js': {},
     './game.repository.js': {}
   })
-  const token = socket.signGuestHistoryToken('guest-id')
-  const payload = socket.verifyGuestHistoryToken(token)
-  assert.equal(payload.type, 'guest-history')
-  assert.equal(payload.guestId, 'guest-id')
-  const socketToken = socket.signSocketToken({ psid: 1, gsid: 2, code: 'TEST', role: 'player' })
-  assert.throws(() => socket.verifyGuestHistoryToken(socketToken))
+  const first = socket.generateGuestToken()
+  const second = socket.generateGuestToken()
+  assert.notEqual(first, second)
+  assert.match(first, /^[A-Za-z0-9_-]{43}$/)
+  assert.equal(socket.hashGuestToken(first).length, 64)
+  assert.equal(socket.hashGuestToken(first), socket.hashGuestToken(first))
+  const expiresAt = socket.getGuestSessionExpiresAt()
+  assert.ok(expiresAt instanceof Date)
+  const deltaMs = expiresAt.getTime() - Date.now()
+  assert.ok(deltaMs > 6 * 24 * 60 * 60 * 1000 && deltaMs <= 7 * 24 * 60 * 60 * 1000)
 })
 
 function gameService(session, players, repoOverrides = {}) {
@@ -69,7 +73,12 @@ function gameService(session, players, repoOverrides = {}) {
   return load('modules/game/game.service.ts', {
     './game.cache.js': cache,
     './game.repository.js': repo,
-    './socket.middleware.js': { signSocketToken: () => 'token', signGuestHistoryToken: () => 'guest-token' },
+    './socket.middleware.js': {
+      signSocketToken: () => 'token',
+      generateGuestToken: () => 'guest-token',
+      hashGuestToken: value => `hash:${value}`,
+      getGuestSessionExpiresAt: () => new Date(Date.now() + 3600_000)
+    },
     './engine/registry.js': { getModeHandler: () => ({ defaultConfig: () => ({}) }) },
     './engine/config.rule.js': {
       sanitizeConfigPatch: () => ({ patch: {}, ignored: [] }),

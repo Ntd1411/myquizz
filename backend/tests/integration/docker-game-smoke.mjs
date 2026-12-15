@@ -60,6 +60,35 @@ const joined = await call('POST', `/games/${session.session_code}/join`, {
 }, false)
 guestToken = joined.guestToken
 assert.equal(typeof guestToken, 'string')
+assert.equal(joined.player.player_guest_id, guestId)
+
+const hijackRes = await fetch(`${base}/v1/games/${session.session_code}/join`, {
+  method: 'POST',
+  headers: {
+    origin: 'http://localhost:5173',
+    'x-forwarded-for': clientIp,
+    'content-type': 'application/json'
+  },
+  body: JSON.stringify({ player_name: 'Hijacker', player_guest_id: guestId })
+})
+assert.equal(hijackRes.status, 403)
+const hijackPayload = await hijackRes.json()
+assert.equal(hijackPayload.error?.code, 'GAME_FORBIDDEN')
+
+const rejoinRes = await fetch(`${base}/v1/games/${session.session_code}/join`, {
+  method: 'POST',
+  headers: {
+    origin: 'http://localhost:5173',
+    'x-forwarded-for': clientIp,
+    'content-type': 'application/json',
+    'x-guest-token': guestToken
+  },
+  body: JSON.stringify({ player_name: 'Integration Guest' })
+})
+assert.equal(rejoinRes.status, 201)
+const rejoinPayload = await rejoinRes.json()
+assert.equal(rejoinPayload.data.player.id, joined.player.id)
+assert.equal(rejoinPayload.data.guestToken, guestToken)
 const hostToken = (await call('POST', `/games/${session.id}/host-token`)).hostToken.socketToken
 const host = io(`${base}/game`, { auth: { token: hostToken }, transports: ['websocket'] })
 const player = io(`${playerSocketBase}/game`, {
@@ -94,7 +123,46 @@ try {
   assert.equal(summary.summary.session.session_status, 'finished')
   assert.equal(summary.summary.session.finished_at != null, true)
   assert.equal(summary.summary.leaderboard[0].player_score > 0, true)
-  console.log(JSON.stringify({ room: session.session_code, checks: ['API create/join', 'signed guest token', 'raw UUID rejected', 'Socket.IO answer', 'private grading ACK', 'host end', 'history summary'] }))
+
+  const rotateRes = await fetch(`${base}/v1/games/guest-session/rotate`, {
+    method: 'POST',
+    headers: {
+      origin: 'http://localhost:5173',
+      'x-forwarded-for': clientIp,
+      'x-guest-token': guestToken
+    }
+  })
+  assert.equal(rotateRes.status, 200)
+  const rotated = (await rotateRes.json()).data
+  assert.equal(typeof rotated.guestToken, 'string')
+  assert.notEqual(rotated.guestToken, guestToken)
+
+  const staleSummary = await fetch(`${base}/v1/games/${session.id}/summary`, {
+    headers: { 'x-guest-token': guestToken }
+  })
+  assert.equal(staleSummary.status, 401)
+
+  guestToken = rotated.guestToken
+  const rotatedSummary = await call('GET', `/games/${session.id}/summary`, undefined, false)
+  assert.equal(rotatedSummary.summary.session.session_status, 'finished')
+
+  const revokeRes = await fetch(`${base}/v1/games/guest-session/revoke`, {
+    method: 'POST',
+    headers: {
+      origin: 'http://localhost:5173',
+      'x-forwarded-for': clientIp,
+      'x-guest-token': guestToken
+    }
+  })
+  assert.equal(revokeRes.status, 200)
+  assert.equal((await revokeRes.json()).data.revoked, true)
+
+  const revokedSummary = await fetch(`${base}/v1/games/${session.id}/summary`, {
+    headers: { 'x-guest-token': guestToken }
+  })
+  assert.equal(revokedSummary.status, 401)
+
+  console.log(JSON.stringify({ room: session.session_code, checks: ['API create/join', 'guest UUID hijack rejected', 'revocable guest token', 'raw UUID rejected', 'token rotate & revoke', 'Socket.IO answer', 'private grading ACK', 'host end', 'history summary'] }))
 } finally {
   host.disconnect()
   player.disconnect()

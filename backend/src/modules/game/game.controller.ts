@@ -8,24 +8,19 @@ import { AppError } from '../../shared/errors/AppError.js'
 import type { AuthRequest } from '../auth/auth.type.js'
 import type { HistoryViewer } from './game.type.js'
 import { success } from '../../shared/utils/response.js'
-import { verifyGuestHistoryToken } from './socket.middleware.js'
 
 /**
  * Identity of a history reader.
  *
  * A cookie always wins: a signed-in reader must not be able to read another
- * browser's guest history by presenting a guest token. The signed token travels in
+ * browser's guest history by presenting a guest token. The token travels in
  * a header because query strings end up in access logs and referrers.
  */
-const historyViewer = (req: AuthRequest): HistoryViewer => {
+const historyViewer = async (req: AuthRequest): Promise<HistoryViewer> => {
   if (req.user) return { userId: req.user.id, guestId: null }
-  const token = req.header('x-guest-token')
+  const token = req.header('x-guest-token')?.trim()
   if (!token) return { userId: null, guestId: null }
-  try {
-    return { userId: null, guestId: verifyGuestHistoryToken(token).guestId }
-  } catch {
-    throw new AppError(401, 'Guest token is invalid or expired', 'GAME_AUTH_REQUIRED')
-  }
+  return { userId: null, guestId: await gameService.resolveGuestSession(token) }
 }
 
 export const listGameModes = (_req: AuthRequest, res: Response) =>
@@ -80,6 +75,7 @@ export const joinGame = async (req: AuthRequest, res: Response, next: NextFuncti
       throw new AppError(400, 'Missing code', 'VALIDATION_ERROR')
     }
     let input: JoinGameInput
+    let guestTokenHeader: string | undefined
     if (req.user) {
       input = joinGameSchema.parse({
         player_name: req.user.fullname,
@@ -89,10 +85,14 @@ export const joinGame = async (req: AuthRequest, res: Response, next: NextFuncti
     } else {
       input = joinGameSchema
         .omit({ player_id: true })
-        .required({ player_guest_id: true })
-        .parse(req.body)
+        .parse(req.body ?? {})
+      guestTokenHeader = req.header('x-guest-token')?.trim() || undefined
     }
-    const { player, socketToken, guestToken } = await gameService.joinGame(code, input)
+    const { player, socketToken, guestToken } = await gameService.joinGame(
+      code,
+      input,
+      guestTokenHeader
+    )
     return success(res, { player, socketToken, guestToken }, 201)
   } catch (e) {
     next(e)
@@ -127,10 +127,30 @@ export const getResults = async (req: AuthRequest, res: Response, next: NextFunc
   }
 }
 
+export const rotateGuestSession = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const token = req.header('x-guest-token')?.trim() || undefined
+    const result = await gameService.rotateGuestSession(token)
+    return success(res, result)
+  } catch (e) {
+    next(e)
+  }
+}
+
+export const revokeGuestSession = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const token = req.header('x-guest-token')?.trim() || undefined
+    const result = await gameService.revokeGuestSession(token)
+    return success(res, result)
+  } catch (e) {
+    next(e)
+  }
+}
+
 export const getHistory = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const query = req.validatedQuery as HistoryQuery
-    const page = await gameService.getPlayHistory(historyViewer(req), query)
+    const page = await gameService.getPlayHistory(await historyViewer(req), query)
 
     // Same pagination block as every listing endpoint, so a client can reuse one
     // handler. total is only present when the caller asked for it.
@@ -151,7 +171,7 @@ export const getHistory = async (req: AuthRequest, res: Response, next: NextFunc
 export const getHistorySummary = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { id } = req.validatedParams as GameIdParams
-    const summary = await gameService.getHistorySummary(id, historyViewer(req))
+    const summary = await gameService.getHistorySummary(id, await historyViewer(req))
     return success(res, { summary })
   } catch (e) {
     next(e)
@@ -161,7 +181,7 @@ export const getHistorySummary = async (req: AuthRequest, res: Response, next: N
 export const getMyAnswers = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { id } = req.validatedParams as GameIdParams
-    const review = await gameService.getHistoryAnswers(id, historyViewer(req))
+    const review = await gameService.getHistoryAnswers(id, await historyViewer(req))
     return success(res, { review })
   } catch (e) {
     next(e)

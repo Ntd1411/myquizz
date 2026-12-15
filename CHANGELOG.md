@@ -2,6 +2,16 @@
 
 Thời gian ghi theo GMT+7 (UTC+07:00). Ghi công việc thực tế đã hoàn thành; kế hoạch chưa triển khai nằm trong tài liệu riêng.
 
+## 2026-12-15 15:12:23 GMT+7
+
+### Phiên guestToken xác thực sở hữu, rotate và revoke (Phương án 6B)
+
+- Thêm migration `021_guest_sessions.sql` tạo bảng `guest_sessions` (lưu `token_hash` SHA-256, `expires_at`, `revoked_at`, `created_at` và index `guest_sessions_expires_idx`) và dọn dẹp phiên hết hạn mỗi giờ trong `backend/src/app.ts`.
+- Sinh `guestToken` ngẫu nhiên 32 byte (`base64url`) với TTL theo `JWT_REFRESH_EXPIRES_IN`; cập nhật `POST /v1/games/:code/join` hỗ trợ `x-guest-token` (tái sử dụng `guest_id`, chặn lệch UUID với `403 GAME_FORBIDDEN`), tự sinh `UUID` khi thiếu và kiểm tra nguyên tử trong transaction trên cả `guest_sessions` lẫn `player_sessions` để chặn `403 GAME_FORBIDDEN` nếu UUID đã từng tồn tại.
+- Chuyển `historyViewer` sang xác thực bất đồng bộ qua `guest_sessions` (`revoked_at IS NULL AND expires_at > now()`, trả `401 GAME_AUTH_REQUIRED` khi không hợp lệ), giữ nguyên `getHistorySummary`; bổ sung `POST /v1/games/guest-session/rotate` và `POST /v1/games/guest-session/revoke` trước `/:code`.
+- Cập nhật OpenAPI (`backend/src/docs/paths/game.path.ts`), frontend (`frontend/src/api/games.api.js`, `frontend/src/composables/useGuestId.js`), `docker-game-smoke.mjs`, `phase1.test.cjs` và thêm unit tests trong `backend/tests/guest-session.test.cjs`.
+- Xác minh: `cd backend && pnpm lint && pnpm test` (`pnpm build` và 64/64 test qua); `cd frontend && pnpm lint && pnpm build` thành công. Integration test với Docker Postgres/Redis chạy trong pipeline hoặc môi trường có Docker.
+
 ## 2026-11-12 21:19:39 GMT+7
 
 ### Biến API public tùy chọn trong CI

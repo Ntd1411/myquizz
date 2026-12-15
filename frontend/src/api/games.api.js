@@ -1,6 +1,11 @@
 import { http } from './http'
 import { readPagination, unwrap } from './envelope'
-import { readGuestToken, saveGuestToken } from '@/composables/useGuestId'
+import {
+  clearGuestToken,
+  readGuestToken,
+  saveGuestId,
+  saveGuestToken,
+} from '@/composables/useGuestId'
 
 /**
  * Game session endpoints (backend module `game`).
@@ -44,16 +49,54 @@ export async function getGameByCode(code) {
 /**
  * Joins a room. Optional auth: with a session cookie the backend takes the identity
  * from the token and ignores the body, so the guest fields are only sent when needed.
+ * A guest who already holds a session token presents it in `x-guest-token`; the server
+ * keeps both `player_guest_id` and `guestToken` synced in storage.
  */
 export async function joinGame(code, { playerName, guestId } = {}) {
-  const body = playerName && guestId ? { player_name: playerName, player_guest_id: guestId } : {}
-  const res = await http.post(`/games/${encodeURIComponent(code)}/join`, body)
+  const body = playerName
+    ? { player_name: playerName, ...(guestId ? { player_guest_id: guestId } : {}) }
+    : {}
+  const guestToken = readGuestToken()
+  const res = await http.post(`/games/${encodeURIComponent(code)}/join`, body, {
+    ...(guestToken ? { headers: { 'x-guest-token': guestToken } } : {}),
+    ...(playerName ? { skipAuthHandling: true } : {}),
+  })
   const data = unwrap(res.data)
+  if (data.player?.player_guest_id) saveGuestId(data.player.player_guest_id)
   if (data.guestToken) saveGuestToken(data.guestToken)
   return {
     player: data.player ?? null,
     socketToken: data.socketToken ?? null,
     guestToken: data.guestToken ?? null,
+  }
+}
+
+/** Rotates the current guest session token and persists the replacement. */
+export async function rotateGuestSession() {
+  const token = readGuestToken()
+  const res = await http.post('/games/guest-session/rotate', null, {
+    headers: token ? { 'x-guest-token': token } : undefined,
+    skipAuthHandling: true,
+  })
+  const data = unwrap(res.data)
+  if (data.guestToken) saveGuestToken(data.guestToken)
+  return {
+    guestToken: data.guestToken ?? null,
+    expiresAt: data.expiresAt ?? null,
+  }
+}
+
+/** Revokes the current guest session token on the server and clears the local copy. */
+export async function revokeGuestSession() {
+  const token = readGuestToken()
+  const res = await http.post('/games/guest-session/revoke', null, {
+    headers: token ? { 'x-guest-token': token } : undefined,
+    skipAuthHandling: true,
+  })
+  const data = unwrap(res.data)
+  clearGuestToken()
+  return {
+    revoked: Boolean(data.revoked),
   }
 }
 
