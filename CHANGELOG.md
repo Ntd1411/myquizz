@@ -2,6 +2,15 @@
 
 Thời gian ghi theo GMT+7 (UTC+07:00). Ghi công việc thực tế đã hoàn thành; kế hoạch chưa triển khai nằm trong tài liệu riêng.
 
+## 2026-12-15 15:18:24 GMT+7
+
+### Ẩn bảng xếp hạng trong summary khi cấu hình never (BUG-16)
+
+- Cập nhật `getHistorySummary` trong `backend/src/modules/game/game.service.ts` để trả `leaderboard: []` và bỏ qua truy vấn `repo.getLeaderboard(gameId)` khi `session.config?.flow?.showLeaderboard === 'never'` và người xem không phải host (`!isHost`).
+- Cập nhật mô tả OpenAPI cho `GET /games/{id}/summary` trong `backend/src/docs/paths/game.path.ts` nêu rõ hành vi trả `leaderboard: []` đối với người xem không phải host khi `flow.showLeaderboard` là `'never'`.
+- Thêm regression tests trong `backend/tests/phase1.test.cjs` cho trường hợp `showLeaderboard: 'never'` (player/guest trả `[]` không gọi `repo.getLeaderboard`, host vẫn nhận đủ bảng xếp hạng) và `showLeaderboard: 'end_only'` (player nhận đủ bảng xếp hạng).
+- Xác minh: chạy `pnpm lint` và `pnpm test` trong `backend/` (`pnpm build` và 57/57 test đạt).
+
 ## 2026-12-15 15:07:14 GMT+7
 
 ### Tách và nới ngưỡng rate limiter cho auth
