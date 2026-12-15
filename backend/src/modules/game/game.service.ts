@@ -454,11 +454,13 @@ export const getHistorySummary = async (gameId: number, viewer: HistoryViewer) =
   // guessing one must not hand out somebody else's match.
   if (!isHost && !seat) throw new AppError(403, 'Not part of this match', 'GAME_FORBIDDEN')
 
+  const hideLeaderboard = session.config?.flow?.showLeaderboard === 'never' && !isHost
+
   return {
     session: historySession(session),
     quiz: snapshotQuizView(await repo.getSnapshotQuiz(gameId)),
-    // The host always sees the full standings, exactly as in the end-of-game report.
-    leaderboard: await repo.getLeaderboard(gameId),
+    // The host always sees the full standings; non-host viewers get [] when showLeaderboard is never.
+    leaderboard: hideLeaderboard ? [] : await repo.getLeaderboard(gameId),
     // Per-question accuracy describes the room rather than one player, so it stays
     // a host report.
     perQuestion: isHost ? await repo.getQuestionStats(gameId) : null,

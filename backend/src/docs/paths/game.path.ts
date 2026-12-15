@@ -733,7 +733,7 @@ export const gamePaths: PathMap = {
   '/games/{id}/summary': {
     get: {
       summary: 'Retrieve one past match',
-      description: `Overview of a closed match: a projected room, the quiz as it was played (from the snapshot), the final standings, and perQuestion for the host only. ${OPTIONAL_AUTH_NOTE} Guests use the active x-guest-token returned by join. Only the host and players who held a seat may read it.`,
+      description: `Overview of a closed match: a projected room, the quiz as it was played (from the snapshot), the final standings, and perQuestion for the host only. When flow.showLeaderboard is 'never', non-host viewers receive leaderboard: [] while the host still receives the full standings. ${OPTIONAL_AUTH_NOTE} Guests use the active x-guest-token returned by join. Only the host and players who held a seat may read it.`,
       tags: [gameTag.name],
       parameters: [
         idParam,
@@ -761,7 +761,12 @@ export const gamePaths: PathMap = {
                     quiz_category: { type: 'string', nullable: true },
                     quiz_language: { type: 'string', nullable: true }
                   }),
-                  leaderboard: arrayOf('LeaderboardEntry'),
+                  leaderboard: {
+                    type: 'array',
+                    description:
+                      'Final standings, or [] for non-host viewers when flow.showLeaderboard is never.',
+                    items: ref('LeaderboardEntry')
+                  },
                   perQuestion: {
                     type: 'array',
                     nullable: true,

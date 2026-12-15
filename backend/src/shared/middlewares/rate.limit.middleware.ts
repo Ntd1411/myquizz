@@ -16,6 +16,25 @@ interface RateLimitOptions {
 
 const fallbackAttempts = new Map<string, { count: number; expiresAt: number }>()
 
+function normalizeIp(rawIp: string) {
+  // Normalize IPv6 loopback to IPv4 and replace ':' so it cannot collide with key delimiters
+  let ip = rawIp === '::1' || rawIp === '::ffff:127.0.0.1' ? '127.0.0.1' : rawIp
+  ip = ip.replace(/^::ffff:/, '')
+  return ip.replace(/:/g, '-')
+}
+
+function shouldRollbackRateLimit(
+  statusCode: number,
+  skipSuccessfulRequests: boolean,
+  skipFailedRequests: boolean
+) {
+  const isSuccess = statusCode >= 200 && statusCode < 300
+  return (
+    (skipSuccessfulRequests && isSuccess) ||
+    (skipFailedRequests && !isSuccess)
+  )
+}
+
 /**
  * Rate limit middleware using Redis
  * Limit the number of requests per userId and/or IP within a time window
@@ -36,6 +55,9 @@ export function createRateLimiter(options: RateLimitOptions) {
   } = options
 
   return async (req: AuthRequest, res: Response, next: NextFunction) => {
+    const rawIp = req.ip || req.socket?.remoteAddress || 'unknown'
+    const ip = normalizeIp(rawIp)
+
     try {
       const redis = RedisClient.getInstance()
       // Waiting for ioredis's offline queue here can stall every HTTP request
@@ -43,18 +65,6 @@ export function createRateLimiter(options: RateLimitOptions) {
       // local fallback policy.
       if (redis.status !== 'ready') throw new Error('Redis is unavailable')
       const userId = req.user?.id
-      const rawIp = req.ip || req.socket.remoteAddress || 'unknown'
-
-      // Normalize the IP: IPv6 loopback becomes IPv4 and characters that
-      // clash with the Redis key delimiter are replaced.
-      let ip = rawIp
-      if (ip === '::1' || ip === '::ffff:127.0.0.1') {
-        ip = '127.0.0.1'
-      }
-      // Drop the ::ffff: prefix of an IPv4-mapped IPv6 address
-      ip = ip.replace(/^::ffff:/, '')
-      // Replace : with - so it cannot collide with the Redis key delimiter
-      ip = ip.replace(/:/g, '-')
 
       // Work out the identifier this request is counted against
       let identifier: string
@@ -115,19 +125,11 @@ export function createRateLimiter(options: RateLimitOptions) {
       // If need to rollback when request fails/succeeds
       if (skipSuccessfulRequests || skipFailedRequests) {
         res.once('finish', () => {
-          const statusCode = res.statusCode
-          const isSuccess = statusCode >= 200 && statusCode < 300
-
-          // Rollback counter if needed
-          if (
-            (skipSuccessfulRequests && isSuccess) ||
-            (skipFailedRequests && !isSuccess)
-          ) {
+          if (shouldRollbackRateLimit(res.statusCode, skipSuccessfulRequests, skipFailedRequests)) {
             redis.decr(key).catch((err) => {
               console.error('Failed to rollback rate limit counter:', err)
             })
           }
-
         })
       }
 
@@ -141,15 +143,26 @@ export function createRateLimiter(options: RateLimitOptions) {
 
       if (fallbackOnRedisError) {
         const now = Date.now()
-        const key = `${keyPrefix}:${req.ip || req.socket.remoteAddress || 'unknown'}`
+        const key = `${keyPrefix}:${ip}`
         const previous = fallbackAttempts.get(key)
         const entry = previous && previous.expiresAt > now
           ? previous
           : { count: 0, expiresAt: now + windowMs }
         entry.count++
         fallbackAttempts.set(key, entry)
-        if (entry.count > maxRequests)
+        if (entry.count > maxRequests) {
           return next(new AppError(429, 'Too many requests', 'RATE_LIMITED'))
+        }
+
+        if (skipSuccessfulRequests || skipFailedRequests) {
+          res.once('finish', () => {
+            if (shouldRollbackRateLimit(res.statusCode, skipSuccessfulRequests, skipFailedRequests)) {
+              if (fallbackAttempts.get(key) === entry && entry.count > 0) {
+                entry.count--
+              }
+            }
+          })
+        }
       }
       next()
     }
@@ -178,10 +191,29 @@ export const apiRateLimiter = createRateLimiter({
   byIp: true
 })
 
-export const authRateLimiter = createRateLimiter({
+export const authLoginRateLimiter = createRateLimiter({
   windowMs: 2 * 60 * 1000, // 2 minutes
-  maxRequests: 5,
-  keyPrefix: 'rate_limit:auth',
+  maxRequests: 15,
+  keyPrefix: 'rate_limit:auth-login',
+  skipSuccessfulRequests: true,
+  byIp: true,
+  fallbackOnRedisError: true
+})
+
+export const authRateLimiter = authLoginRateLimiter
+
+export const authRefreshRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000, // 1 minute
+  maxRequests: 30,
+  keyPrefix: 'rate_limit:auth-refresh',
+  byIp: true,
+  fallbackOnRedisError: true
+})
+
+export const authOAuthRateLimiter = createRateLimiter({
+  windowMs: 2 * 60 * 1000, // 2 minutes
+  maxRequests: 20,
+  keyPrefix: 'rate_limit:auth-oauth',
   byIp: true,
   fallbackOnRedisError: true
 })

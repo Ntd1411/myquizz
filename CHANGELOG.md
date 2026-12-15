@@ -2,6 +2,15 @@
 
 Thời gian ghi theo GMT+7 (UTC+07:00). Ghi công việc thực tế đã hoàn thành; kế hoạch chưa triển khai nằm trong tài liệu riêng.
 
+## 2026-12-15 15:18:24 GMT+7
+
+### Ẩn bảng xếp hạng trong summary khi cấu hình never (BUG-16)
+
+- Cập nhật `getHistorySummary` trong `backend/src/modules/game/game.service.ts` để trả `leaderboard: []` và bỏ qua truy vấn `repo.getLeaderboard(gameId)` khi `session.config?.flow?.showLeaderboard === 'never'` và người xem không phải host (`!isHost`).
+- Cập nhật mô tả OpenAPI cho `GET /games/{id}/summary` trong `backend/src/docs/paths/game.path.ts` nêu rõ hành vi trả `leaderboard: []` đối với người xem không phải host khi `flow.showLeaderboard` là `'never'`.
+- Thêm regression tests trong `backend/tests/phase1.test.cjs` cho trường hợp `showLeaderboard: 'never'` (player/guest trả `[]` không gọi `repo.getLeaderboard`, host vẫn nhận đủ bảng xếp hạng) và `showLeaderboard: 'end_only'` (player nhận đủ bảng xếp hạng).
+- Xác minh: chạy `pnpm lint` và `pnpm test` trong `backend/` (`pnpm build` và 57/57 test đạt).
+
 ## 2026-12-15 15:12:23 GMT+7
 
 ### Phiên guestToken xác thực sở hữu, rotate và revoke (Phương án 6B)
@@ -11,6 +20,23 @@ Thời gian ghi theo GMT+7 (UTC+07:00). Ghi công việc thực tế đã hoàn 
 - Chuyển `historyViewer` sang xác thực bất đồng bộ qua `guest_sessions` (`revoked_at IS NULL AND expires_at > now()`, trả `401 GAME_AUTH_REQUIRED` khi không hợp lệ), giữ nguyên `getHistorySummary`; bổ sung `POST /v1/games/guest-session/rotate` và `POST /v1/games/guest-session/revoke` trước `/:code`.
 - Cập nhật OpenAPI (`backend/src/docs/paths/game.path.ts`), frontend (`frontend/src/api/games.api.js`, `frontend/src/composables/useGuestId.js`), `docker-game-smoke.mjs`, `phase1.test.cjs` và thêm unit tests trong `backend/tests/guest-session.test.cjs`.
 - Xác minh: `cd backend && pnpm lint && pnpm test` (`pnpm build` và 64/64 test qua); `cd frontend && pnpm lint && pnpm build` thành công. Integration test với Docker Postgres/Redis chạy trong pipeline hoặc môi trường có Docker.
+
+## 2026-12-15 15:07:14 GMT+7
+
+### Tách và nới ngưỡng rate limiter cho auth
+
+- Tách `authRateLimiter` dùng chung thành 3 limiter độc lập theo IP (`byIp: true`, `fallbackOnRedisError: true`): `authLoginRateLimiter` (15 req / 2 phút, `skipSuccessfulRequests: true` cho `POST /login` và `POST /register`, giữ alias `authRateLimiter` tương thích ngược), `authRefreshRateLimiter` (30 req / 1 phút cho `POST /refresh`) và `authOAuthRateLimiter` (20 req / 2 phút cho `GET /google/callback`, `POST /google/one-tap`).
+- Hỗ trợ rollback bộ đếm RAM `fallbackAttempts` trong `res.once('finish')` khi Redis không sẵn sàng và response thỏa `skipSuccessfulRequests` hoặc `skipFailedRequests`.
+- Thêm 5 unit test trong `backend/tests/rate-limit.test.cjs` kiểm tra tách bucket `/login`–`/refresh`, bỏ qua quota với phản hồi 2xx, trả `429 RATE_LIMITED` khi vượt ngưỡng và fallback RAM khi Redis down.
+- Xác minh: chạy `pnpm lint` và `pnpm test` (`pnpm build` + 60/60 test backend) đều qua.
+
+## 2026-12-15 15:06:06 GMT+7
+
+### Thêm cấu hình Android App Links (`assetlinks.json`)
+
+- Tạo `frontend/public/.well-known/assetlinks.json` khai báo quyền `delegate_permission/common.handle_all_urls` cho ứng dụng Android `android.kma.myquizzapp`.
+- Thêm block `location = /.well-known/assetlinks.json` với `default_type application/json;` và `try_files $uri =404;` trước `location /` trong `frontend/nginx.conf` để tránh fallback về `index.html`.
+- Xác minh: `pnpm lint` và `pnpm build` trong `frontend/` thành công; `frontend/dist/.well-known/assetlinks.json` tồn tại và parse JSON hợp lệ.
 
 ## 2026-11-12 21:19:39 GMT+7
 

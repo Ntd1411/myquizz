@@ -119,6 +119,71 @@ test('history summary projects room fields and keeps the end time used by the we
   assert.equal('internal_secret' in result.session, false)
 })
 
+test('history summary hides leaderboard for non-host viewers when showLeaderboard is never', async () => {
+  let leaderboardCalls = 0
+  const session = {
+    id: 1, session_code: 'TEST', session_name: 'Round', session_host: 7,
+    session_host_name: 'Host', session_status: 'finished', game_mode: 'classic',
+    total_players: 2, total_questions: 2, current_question_index: 1,
+    current_phase: 'finished', phase_ends_at: null,
+    config: { flow: { showLeaderboard: 'never' } },
+    finished_at: '2026-11-02T05:00:00.000Z'
+  }
+  const service = gameService(session, [], {
+    getSessionByIdIncludingDeleted: async () => session,
+    getSnapshotQuiz: async () => null,
+    getPlayerSessionBySessionAndPlayer: async (_gameId, userId) => userId === 42 ? { id: 11 } : null,
+    getPlayerSessionBySessionAndGuest: async (_gameId, guestId) => guestId === 'guest-1' ? { id: 12 } : null,
+    getLeaderboard: async () => {
+      leaderboardCalls++
+      return [{ id: 11, player_score: 100 }]
+    }
+  })
+
+  const playerResult = await service.getHistorySummary(1, { userId: 42, guestId: null })
+  assert.deepEqual(playerResult.leaderboard, [])
+  assert.equal(playerResult.perQuestion, null)
+  assert.deepEqual(playerResult.viewer, { isHost: false, playerId: 11 })
+  assert.equal(leaderboardCalls, 0)
+
+  const guestResult = await service.getHistorySummary(1, { userId: null, guestId: 'guest-1' })
+  assert.deepEqual(guestResult.leaderboard, [])
+  assert.equal(guestResult.perQuestion, null)
+  assert.deepEqual(guestResult.viewer, { isHost: false, playerId: 12 })
+  assert.equal(leaderboardCalls, 0)
+
+  const hostResult = await service.getHistorySummary(1, { userId: 7, guestId: null })
+  assert.deepEqual(hostResult.leaderboard, [{ id: 11, player_score: 100 }])
+  assert.deepEqual(hostResult.viewer, { isHost: true, playerId: null })
+  assert.equal(leaderboardCalls, 1)
+})
+
+test('history summary returns leaderboard to players when showLeaderboard is end_only', async () => {
+  let leaderboardCalls = 0
+  const session = {
+    id: 1, session_code: 'TEST', session_name: 'Round', session_host: 7,
+    session_host_name: 'Host', session_status: 'finished', game_mode: 'classic',
+    total_players: 2, total_questions: 2, current_question_index: 1,
+    current_phase: 'finished', phase_ends_at: null,
+    config: { flow: { showLeaderboard: 'end_only' } },
+    finished_at: '2026-11-02T05:00:00.000Z'
+  }
+  const service = gameService(session, [], {
+    getSessionByIdIncludingDeleted: async () => session,
+    getSnapshotQuiz: async () => null,
+    getPlayerSessionBySessionAndPlayer: async (_gameId, userId) => userId === 42 ? { id: 11 } : null,
+    getLeaderboard: async () => {
+      leaderboardCalls++
+      return [{ id: 11, player_score: 100 }]
+    }
+  })
+
+  const result = await service.getHistorySummary(1, { userId: 42, guestId: null })
+  assert.deepEqual(result.leaderboard, [{ id: 11, player_score: 100 }])
+  assert.deepEqual(result.viewer, { isHost: false, playerId: 11 })
+  assert.equal(leaderboardCalls, 1)
+})
+
 test('results stay hidden until finished and never mode is host only', async () => {
   const session = { id: 1, session_code: 'TEST', session_status: 'active', session_host: 7,
     config: { flow: { showLeaderboard: 'never' } } }
