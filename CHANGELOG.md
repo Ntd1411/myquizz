@@ -2,6 +2,14 @@
 
 Thời gian ghi theo GMT+7 (UTC+07:00). Ghi công việc thực tế đã hoàn thành; kế hoạch chưa triển khai nằm trong tài liệu riêng.
 
+## 2026-12-15 15:06:06 GMT+7
+
+### Thêm cấu hình Android App Links (`assetlinks.json`)
+
+- Tạo `frontend/public/.well-known/assetlinks.json` khai báo quyền `delegate_permission/common.handle_all_urls` cho ứng dụng Android `android.kma.myquizzapp`.
+- Thêm block `location = /.well-known/assetlinks.json` với `default_type application/json;` và `try_files $uri =404;` trước `location /` trong `frontend/nginx.conf` để tránh fallback về `index.html`.
+- Xác minh: `pnpm lint` và `pnpm build` trong `frontend/` thành công; `frontend/dist/.well-known/assetlinks.json` tồn tại và parse JSON hợp lệ.
+
 ## 2026-11-12 21:19:39 GMT+7
 
 ### Biến API public tùy chọn trong CI

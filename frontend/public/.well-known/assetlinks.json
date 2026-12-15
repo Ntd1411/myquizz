@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "android.kma.myquizzapp",
+      "sha256_cert_fingerprints": [
+        "5C:A8:8F:69:09:AC:7F:66:B8:11:2C:49:FB:2B:CE:43:D2:3B:1F:AA:39:51:DE:27:88:4D:21:5F:CB:4C:F1:15"
+      ]
+    }
+  }
+]
