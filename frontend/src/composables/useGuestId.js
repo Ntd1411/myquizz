@@ -14,12 +14,20 @@ export function useGuestId() {
   return id
 }
 
+export function saveGuestId(guestId) {
+  if (guestId) window.localStorage.setItem(STORAGE_KEY, guestId)
+}
+
 export function readGuestToken() {
   return window.localStorage.getItem(TOKEN_KEY) || null
 }
 
 export function saveGuestToken(token) {
   if (token) window.localStorage.setItem(TOKEN_KEY, token)
+}
+
+export function clearGuestToken() {
+  window.localStorage.removeItem(TOKEN_KEY)
 }
 
 function fallbackUuid() {

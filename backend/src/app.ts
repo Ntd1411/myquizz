@@ -22,6 +22,7 @@ import { pool, testConnection, closePool } from './infrastructure/database/conne
 import { startScoringScheduler, stopScoringScheduler } from './infrastructure/jobs/scoring.job.js'
 import { adminRouter } from './modules/admin/admin.route.js'
 import { authRepository } from './modules/auth/auth.repository.js'
+import { cleanupExpiredGuestSessions } from './modules/game/game.repository.js'
 import { AppError } from './shared/errors/AppError.js'
 import { randomUUID } from 'node:crypto'
 
@@ -163,9 +164,14 @@ httpServer.listen(port, () => {
   // Started after the server is listening so a slow first scoring pass never
   // delays readiness. Failures are logged inside the job, not fatal.
   startScoringScheduler()
-  const cleanup = () => void authRepository.cleanupExpiredTokens().catch((error) => {
-    console.error('Token cleanup failed:', error)
-  })
+  const cleanup = () => {
+    void authRepository.cleanupExpiredTokens().catch((error) => {
+      console.error('Token cleanup failed:', error)
+    })
+    void cleanupExpiredGuestSessions().catch((error) => {
+      console.error('Guest session cleanup failed:', error)
+    })
+  }
   cleanup()
   setInterval(cleanup, 60 * 60 * 1000).unref()
 })

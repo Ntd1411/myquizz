@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { getModeHandler, listModes } from './engine/registry.js'
 import { gameConfigSchema, type GameConfig } from './game.schema.js'
 import { mergeConfig, seededShuffle } from './game.util.js'
@@ -11,7 +12,8 @@ import type {
 } from './game.type.js'
 import { decodeHistoryCursor, encodeHistoryCursor } from './game.history.cursor.js'
 import {
-  signGuestHistoryToken, signSocketToken, verifySocketToken, type SocketTokenPayload
+  generateGuestToken, getGuestSessionExpiresAt, hashGuestToken,
+  signSocketToken, verifySocketToken, type SocketTokenPayload
 } from './socket.middleware.js'
 import { sanitizeConfigPatch, normalizeConfig, describeModeConfig } from './engine/config.rule.js'
 
@@ -122,7 +124,11 @@ export const updateGameConfig = async (
 }
 
 // POST /games/:code/join — for both user and guest
-export const joinGame = async (code: string, input: JoinGameInput) => {
+export const joinGame = async (
+  code: string,
+  input: JoinGameInput,
+  providedGuestToken?: string
+) => {
   cache.requireGameState()
   const session = await loadSessionByCode(code)
   if (!session) throw new AppError(404, 'Room not found', 'GAME_ROOM_NOT_FOUND')
@@ -136,13 +142,37 @@ export const joinGame = async (code: string, input: JoinGameInput) => {
   if (input.player_id === session.session_host)
     throw new AppError(403, 'Host can not join game', 'GAME_HOST_CANNOT_JOIN')
 
+  let guestId: string | null = null
+  let guestToken: string | null = null
+  let guestSession: { token_hash: string; expires_at: Date } | undefined
+
+  if (!input.player_id) {
+    if (providedGuestToken) {
+      const active = await repo.findActiveGuestSessionByTokenHash(hashGuestToken(providedGuestToken))
+      if (!active)
+        throw new AppError(401, 'Guest token is invalid or expired', 'GAME_AUTH_REQUIRED')
+      if (input.player_guest_id && input.player_guest_id !== active.guest_id)
+        throw new AppError(403, 'Guest ID does not match guest session', 'GAME_FORBIDDEN')
+      guestId = active.guest_id
+      guestToken = providedGuestToken
+    } else {
+      guestId = input.player_guest_id ?? randomUUID()
+      guestToken = generateGuestToken()
+      guestSession = {
+        token_hash: hashGuestToken(guestToken),
+        expires_at: getGuestSessionExpiresAt()
+      }
+    }
+  }
+
   const player = await repo.joinPlayerSession({
     game_session_id: session.id,
     player_id: input.player_id ?? null,
     player_avatar: input.player_avatar ?? null,
-    player_guest_id: input.player_guest_id ?? null,
+    player_guest_id: guestId,
     player_name: input.player_name,
-    lives: config.flow.lives ?? null // initialize lives if mode uses
+    lives: config.flow.lives ?? null, // initialize lives if mode uses
+    ...(guestSession ? { guest_session: guestSession } : {})
   })
   await cache.updatePlayer(session.id, player)
 
@@ -156,8 +186,42 @@ export const joinGame = async (code: string, input: JoinGameInput) => {
   return {
     player,
     socketToken,
-    guestToken: input.player_guest_id ? signGuestHistoryToken(input.player_guest_id) : null
+    guestToken
   }
+}
+
+export const resolveGuestSession = async (token: string): Promise<string> => {
+  const session = await repo.findActiveGuestSessionByTokenHash(hashGuestToken(token))
+  if (!session)
+    throw new AppError(401, 'Guest token is invalid or expired', 'GAME_AUTH_REQUIRED')
+  return session.guest_id
+}
+
+export const rotateGuestSession = async (token: string | undefined) => {
+  if (!token)
+    throw new AppError(401, 'Guest token is invalid or expired', 'GAME_AUTH_REQUIRED')
+  const nextToken = generateGuestToken()
+  const expiresAt = getGuestSessionExpiresAt()
+  const updated = await repo.rotateGuestSession(
+    hashGuestToken(token),
+    hashGuestToken(nextToken),
+    expiresAt
+  )
+  if (!updated)
+    throw new AppError(401, 'Guest token is invalid or expired', 'GAME_AUTH_REQUIRED')
+  return {
+    guestToken: nextToken,
+    expiresAt: new Date(updated.expires_at).toISOString()
+  }
+}
+
+export const revokeGuestSession = async (token: string | undefined) => {
+  if (!token)
+    throw new AppError(401, 'Guest token is invalid or expired', 'GAME_AUTH_REQUIRED')
+  const revoked = await repo.revokeGuestSession(hashGuestToken(token))
+  if (!revoked)
+    throw new AppError(401, 'Guest token is invalid or expired', 'GAME_AUTH_REQUIRED')
+  return { revoked: true }
 }
 
 // POST /games/:id/host-token — host get token socket

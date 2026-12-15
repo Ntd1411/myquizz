@@ -12,7 +12,7 @@
  * The three play-history routes read a match that is already over rather than a
  * live room, so they authenticate differently again: GET /games/history,
  * GET /games/{id}/summary and GET /games/{id}/my-answers take the cookie when
- * there is one and the signed x-guest-token header otherwise. That makes a match
+ * there is one and the revocable x-guest-token header otherwise. That makes a match
  * readable in a new tab or days later, when the socket token of the tab that
  * played is long gone.
  *
@@ -376,16 +376,26 @@ export const gamePaths: PathMap = {
   '/games/{code}/join': {
     post: {
       summary: 'Join a game',
-      description: `${OPTIONAL_AUTH_NOTE} With a session the identity comes from the token and the body is ignored entirely; without one the client must send player_name and player_guest_id. Rejoining with the same guest id returns the existing player row instead of creating a second one.`,
+      description: `${OPTIONAL_AUTH_NOTE} With a session the identity comes from the token and the body is ignored entirely; without one the client sends player_name and optionally x-guest-token or player_guest_id. Presenting an active x-guest-token reuses that session's guest_id (and rejects a mismatched player_guest_id with 403 GAME_FORBIDDEN). Without x-guest-token, the server generates a UUID when omitted or claims a brand-new player_guest_id atomically, refusing any previously seen UUID with 403 GAME_FORBIDDEN.`,
       tags: [gameTag.name],
-      parameters: [codeParam],
+      parameters: [
+        codeParam,
+        {
+          in: 'header',
+          name: 'x-guest-token',
+          required: false,
+          schema: { type: 'string' },
+          description:
+            'Optional active guest session token for rejoining or claiming the existing guest identity.'
+        }
+      ],
       requestBody: jsonBody(
         object(
           {
             player_name: { type: 'string', minLength: 1, maxLength: 50 },
             player_guest_id: { type: 'string', format: 'uuid' }
           },
-          ['player_name', 'player_guest_id']
+          ['player_name']
         ),
         {
           required: false,
@@ -399,7 +409,7 @@ export const gamePaths: PathMap = {
       ),
       responses: {
         201: successResponse({
-          description: 'The player row, socket token and signed guest history token.',
+          description: 'The player row, socket token and revocable guest session token.',
           data: object(
             {
               player: ref('PlayerSession'),
@@ -407,7 +417,7 @@ export const gamePaths: PathMap = {
               guestToken: {
                 type: 'string',
                 nullable: true,
-                description: 'Signed history credential for a guest; null for an account.'
+                description: 'Revocable session credential for a guest; null for an account.'
               }
             },
             ['player', 'socketToken', 'guestToken']
@@ -429,7 +439,7 @@ export const gamePaths: PathMap = {
             },
             socketToken:
               'eyJhbGciOiJIUzI1NiJ9.eyJwc2lkIjoxMSwiZ3NpZCI6MSwicm9sZSI6InBsYXllciJ9.REDACTED',
-            guestToken: 'eyJhbGciOiJIUzI1NiJ9.eyJ0eXBlIjoiZ3Vlc3QtaGlzdG9yeSJ9.REDACTED'
+            guestToken: 'guest_session_token_example_REDACTED'
           })
         }),
         400: errorResponse('A guest body that does not validate', [
@@ -437,14 +447,88 @@ export const gamePaths: PathMap = {
             player_guest_id: 'Invalid input: expected a UUID'
           })
         ]),
-        403: errorResponse('The room refuses this player', [
+        401: errorResponse('An x-guest-token header that is invalid, revoked or expired', [
+          'GAME_AUTH_REQUIRED'
+        ]),
+        403: errorResponse('The room or guest identity check refuses this player', [
           'GAME_GUESTS_NOT_ALLOWED',
-          'GAME_HOST_CANNOT_JOIN'
+          'GAME_HOST_CANNOT_JOIN',
+          'GAME_FORBIDDEN'
         ]),
         404: roomNotFound,
         409: errorResponse('The room cannot take the player right now', [
           'GAME_ALREADY_STARTED',
           'GAME_ROOM_FULL'
+        ])
+      }
+    }
+  },
+
+  '/games/guest-session/rotate': {
+    post: {
+      summary: 'Rotate guest session token',
+      description:
+        'Atomically replaces the active guest session token with a new token and extends its expiration. The previous token stops working immediately.',
+      tags: [gameTag.name],
+      parameters: [
+        {
+          in: 'header',
+          name: 'x-guest-token',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Active guest session token returned by join or a previous rotation.'
+        }
+      ],
+      responses: {
+        200: successResponse({
+          description: 'The replacement guest session token and new expiration time.',
+          data: object(
+            {
+              guestToken: { type: 'string' },
+              expiresAt: { type: 'string', format: 'date-time' }
+            },
+            ['guestToken', 'expiresAt']
+          ),
+          example: successExample({
+            guestToken: 'rotated_guest_session_token_REDACTED',
+            expiresAt: EXAMPLE_TIMESTAMP
+          })
+        }),
+        401: errorResponse('Missing, invalid, revoked or expired guest token', [
+          'GAME_AUTH_REQUIRED'
+        ])
+      }
+    }
+  },
+
+  '/games/guest-session/revoke': {
+    post: {
+      summary: 'Revoke guest session token',
+      description:
+        'Marks the current guest session as revoked so the token can no longer be used for joining rooms or reading history.',
+      tags: [gameTag.name],
+      parameters: [
+        {
+          in: 'header',
+          name: 'x-guest-token',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Active guest session token to revoke.'
+        }
+      ],
+      responses: {
+        200: successResponse({
+          description: 'Guest session revoked.',
+          data: object(
+            {
+              revoked: { type: 'boolean', example: true }
+            },
+            ['revoked']
+          ),
+          example: successExample({ revoked: true })
+        }),
+        401: errorResponse('Missing, invalid, revoked or expired guest token', [
+          'GAME_AUTH_REQUIRED'
         ])
       }
     }
@@ -532,7 +616,7 @@ export const gamePaths: PathMap = {
   '/games/history': {
     get: {
       summary: 'List my past matches',
-      description: `Closed matches (finished or cancelled) the caller took part in, newest first, paged by keyset cursor. ${OPTIONAL_AUTH_NOTE} Without a session the identity is the signed x-guest-token issued by join; role=hosted needs an account and answers 401 otherwise. Ordering is coalesce(finished_at, created_at) then id, both descending, because a room cancelled before it ever ended has no finished_at. A cursor is bound to the role it was issued for and replaying it on the other tab is refused.`,
+      description: `Closed matches (finished or cancelled) the caller took part in, newest first, paged by keyset cursor. ${OPTIONAL_AUTH_NOTE} Without a session the identity is the active x-guest-token issued by join; role=hosted needs an account and answers 401 otherwise. Ordering is coalesce(finished_at, created_at) then id, both descending, because a room cancelled before it ever ended has no finished_at. A cursor is bound to the role it was issued for and replaying it on the other tab is refused.`,
       tags: [gameTag.name],
       parameters: [
         {
@@ -541,7 +625,7 @@ export const gamePaths: PathMap = {
           required: false,
           schema: { type: 'string' },
           description:
-            'Signed guest history token returned by join. Read only when there is no session; a cookie always wins.'
+            'Guest session token returned by join or rotation. Read only when there is no session; a cookie always wins.'
         },
         {
           in: 'query',
@@ -649,7 +733,7 @@ export const gamePaths: PathMap = {
   '/games/{id}/summary': {
     get: {
       summary: 'Retrieve one past match',
-      description: `Overview of a closed match: a projected room, the quiz as it was played (from the snapshot), the final standings, and perQuestion for the host only. When flow.showLeaderboard is 'never', non-host viewers receive leaderboard: [] while the host still receives the full standings. ${OPTIONAL_AUTH_NOTE} Guests use the signed x-guest-token returned by join. Only the host and players who held a seat may read it.`,
+      description: `Overview of a closed match: a projected room, the quiz as it was played (from the snapshot), the final standings, and perQuestion for the host only. When flow.showLeaderboard is 'never', non-host viewers receive leaderboard: [] while the host still receives the full standings. ${OPTIONAL_AUTH_NOTE} Guests use the active x-guest-token returned by join. Only the host and players who held a seat may read it.`,
       tags: [gameTag.name],
       parameters: [
         idParam,
@@ -658,7 +742,7 @@ export const gamePaths: PathMap = {
           name: 'x-guest-token',
           required: false,
           schema: { type: 'string' },
-          description: 'Signed guest history token. Read only when there is no session.'
+          description: 'Guest session token. Read only when there is no session.'
         }
       ],
       responses: {
@@ -709,6 +793,9 @@ export const gamePaths: PathMap = {
             ['summary']
           )
         }),
+        401: errorResponse('An x-guest-token header that is invalid, revoked or expired', [
+          'GAME_AUTH_REQUIRED'
+        ]),
         403: errorResponse('The caller was neither the host nor a player', [
           'GAME_FORBIDDEN'
         ]),
@@ -722,7 +809,7 @@ export const gamePaths: PathMap = {
   '/games/{id}/my-answers': {
     get: {
       summary: 'Retrieve my answer sheet of a past match',
-      description: `The same payload as GET /games/{id}/review, using the cookie or signed x-guest-token. The room config must still have flow.reviewMode enabled, and a host has no answers of their own. ${OPTIONAL_AUTH_NOTE}`,
+      description: `The same payload as GET /games/{id}/review, using the cookie or active x-guest-token. The room config must still have flow.reviewMode enabled, and a host has no answers of their own. ${OPTIONAL_AUTH_NOTE}`,
       tags: [gameTag.name],
       parameters: [
         idParam,
@@ -731,7 +818,7 @@ export const gamePaths: PathMap = {
           name: 'x-guest-token',
           required: false,
           schema: { type: 'string' },
-          description: 'Signed guest history token. Read only when there is no session.'
+          description: 'Guest session token. Read only when there is no session.'
         }
       ],
       responses: {
@@ -739,6 +826,9 @@ export const gamePaths: PathMap = {
           description: 'The answer sheet, shaped as data.review.',
           data: object({ review: ref('GameReview') }, ['review'])
         }),
+        401: errorResponse('An x-guest-token header that is invalid, revoked or expired', [
+          'GAME_AUTH_REQUIRED'
+        ]),
         403: errorResponse('The caller holds no seat, or review is off', [
           'GAME_PLAYER_ONLY',
           'GAME_REVIEW_DISABLED'

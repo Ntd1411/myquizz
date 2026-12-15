@@ -10,8 +10,12 @@ const router: Router = Router()
 router.get('/game-modes', controller.listGameModes) // Get available game modes
 
 // Declared before GET /:code, or Express reads 'history' as a room code.
-// Optional auth on purpose: guests present the signed token issued when they joined.
+// Optional auth on purpose: guests present the session token issued when they joined.
 router.get('/history', optionalAuthMiddleware, validateQuery(historyQuerySchema), controller.getHistory) // Played / hosted history
+
+// Declared before /:code to keep the guest-session prefix unambiguous.
+router.post('/guest-session/rotate', controller.rotateGuestSession)
+router.post('/guest-session/revoke', controller.revokeGuestSession)
 
 router.post('/', authMiddleware, controller.createGame) // Create a new game
 

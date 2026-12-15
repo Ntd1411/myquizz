@@ -1,8 +1,10 @@
+import crypto from 'crypto'
 import jwt from 'jsonwebtoken'
 import type { Socket } from 'socket.io'
 import * as cache from './game.cache.js'
 import * as repo from './game.repository.js'
 import { env } from '../../infrastructure/config/envconfig.js'
+import { hashToken } from '../auth/auth.util.js'
 import ms from 'ms'
 
 const handshakes = new Map<string, { count: number; until: number }>()
@@ -25,11 +27,6 @@ export interface SocketTokenPayload {
   sv?: number
 }
 
-interface GuestHistoryTokenPayload {
-  type: 'guest-history'
-  guestId: string
-}
-
 export const signSocketToken = (payload: SocketTokenPayload) => {
   const ttlMs = ms(env.SOCKET_TOKEN_TTL as ms.StringValue)
   if (!Number.isFinite(ttlMs) || ttlMs < 1000 || ttlMs % 1000 !== 0)
@@ -40,17 +37,17 @@ export const signSocketToken = (payload: SocketTokenPayload) => {
 export const verifySocketToken = (token: string) =>
   jwt.verify(token, env.SOCKET_JWT_SECRET) as SocketTokenPayload
 
-export const signGuestHistoryToken = (guestId: string) =>
-  jwt.sign(
-    { type: 'guest-history', guestId } satisfies GuestHistoryTokenPayload,
-    env.SOCKET_JWT_SECRET,
-    { expiresIn: env.JWT_REFRESH_EXPIRES_IN as ms.StringValue }
-  )
+export const generateGuestToken = (): string =>
+  crypto.randomBytes(32).toString('base64url')
 
-export const verifyGuestHistoryToken = (token: string) => {
-  const payload = jwt.verify(token, env.SOCKET_JWT_SECRET) as GuestHistoryTokenPayload
-  if (payload.type !== 'guest-history' || !payload.guestId) throw new Error('Invalid guest token')
-  return payload
+export const hashGuestToken = (token: string): string =>
+  hashToken(token)
+
+export const getGuestSessionExpiresAt = (): Date => {
+  const ttlMs = ms(env.JWT_REFRESH_EXPIRES_IN as ms.StringValue)
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0)
+    throw new Error('JWT_REFRESH_EXPIRES_IN must be a positive duration')
+  return new Date(Date.now() + ttlMs)
 }
 
 // middleware: run one time at handshake, results stored in socket.data.

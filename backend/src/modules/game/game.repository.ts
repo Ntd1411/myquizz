@@ -211,6 +211,52 @@ export const createPlayerSession = async (data: {
     return rows[0]
   })
 
+export interface GuestSessionRow {
+  guest_id: string
+  token_hash: string
+  expires_at: string | Date
+  revoked_at: string | Date | null
+  created_at: string | Date
+}
+
+export const findActiveGuestSessionByTokenHash = async (tokenHash: string): Promise<GuestSessionRow | null> => {
+  const { rows } = await pool.query<GuestSessionRow>(
+    `SELECT * FROM guest_sessions
+     WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()`,
+    [tokenHash]
+  )
+  return rows[0] ?? null
+}
+
+export const rotateGuestSession = async (
+  oldTokenHash: string,
+  newTokenHash: string,
+  expiresAt: Date
+): Promise<GuestSessionRow | null> => {
+  const { rows } = await pool.query<GuestSessionRow>(
+    `UPDATE guest_sessions
+     SET token_hash = $2, expires_at = $3
+     WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()
+     RETURNING *`,
+    [oldTokenHash, newTokenHash, expiresAt]
+  )
+  return rows[0] ?? null
+}
+
+export const revokeGuestSession = async (tokenHash: string): Promise<boolean> => {
+  const { rowCount } = await pool.query(
+    `UPDATE guest_sessions
+     SET revoked_at = now()
+     WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()`,
+    [tokenHash]
+  )
+  return (rowCount ?? 0) > 0
+}
+
+export const cleanupExpiredGuestSessions = async (): Promise<void> => {
+  await pool.query('DELETE FROM guest_sessions WHERE expires_at <= now()')
+}
+
 export const joinPlayerSession = async (data: {
   game_session_id: number
   player_id: number | null
@@ -218,6 +264,10 @@ export const joinPlayerSession = async (data: {
   player_name: string
   player_avatar: string | null
   lives: number | null
+  guest_session?: {
+    token_hash: string
+    expires_at: Date
+  }
 }): Promise<PlayerSessionRow> => withTransaction(async (tx) => {
   const room = await tx.query<GameSessionRow>(
     'SELECT * FROM game_sessions WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
@@ -228,20 +278,51 @@ export const joinPlayerSession = async (data: {
   if (session.session_status !== 'lobby' &&
     !(session.session_status === 'active' && session.config.lobby.allowLateJoin))
     throw new AppError(409, 'Game already started', 'GAME_ALREADY_STARTED')
-  const existing = await tx.query<PlayerSessionRow>(
-    `SELECT * FROM player_sessions
-     WHERE game_session_id = $1 AND deleted_at IS NULL
-       AND (($2::int IS NOT NULL AND player_id = $2) OR
-            ($3::varchar IS NOT NULL AND player_guest_id = $3))`,
-    [data.game_session_id, data.player_id, data.player_guest_id]
-  )
-  if (existing.rows[0]) return existing.rows[0]
+
+  if (data.guest_session) {
+    if (!data.player_guest_id)
+      throw new AppError(400, 'Missing guest ID', 'VALIDATION_ERROR')
+    // Reject any UUID that has ever been used in either guest_sessions or player_sessions
+    // so an unauthenticated caller cannot claim an earlier guest's match history.
+    const claimed = await tx.query<{ claimed: boolean }>(
+      `SELECT (
+         EXISTS (SELECT 1 FROM guest_sessions WHERE guest_id = $1::uuid)
+         OR EXISTS (SELECT 1 FROM player_sessions WHERE player_guest_id = $2::varchar)
+       ) AS claimed`,
+      [data.player_guest_id, data.player_guest_id]
+    )
+    if (claimed.rows[0]?.claimed)
+      throw new AppError(403, 'Guest identity is already claimed', 'GAME_FORBIDDEN')
+  } else {
+    const existing = await tx.query<PlayerSessionRow>(
+      `SELECT * FROM player_sessions
+       WHERE game_session_id = $1 AND deleted_at IS NULL
+         AND (($2::int IS NOT NULL AND player_id = $2) OR
+              ($3::varchar IS NOT NULL AND player_guest_id = $3))`,
+      [data.game_session_id, data.player_id, data.player_guest_id]
+    )
+    if (existing.rows[0]) return existing.rows[0]
+  }
+
   const count = await tx.query<{ count: number }>(
     'SELECT count(*)::int AS count FROM player_sessions WHERE game_session_id = $1 AND deleted_at IS NULL',
     [data.game_session_id]
   )
   if ((count.rows[0]?.count ?? 0) >= session.config.lobby.maxPlayers)
     throw new AppError(409, 'Room is full', 'GAME_ROOM_FULL')
+
+  if (data.guest_session && data.player_guest_id) {
+    const createdSession = await tx.query<GuestSessionRow>(
+      `INSERT INTO guest_sessions (guest_id, token_hash, expires_at)
+       VALUES ($1::uuid, $2, $3)
+       ON CONFLICT (guest_id) DO NOTHING
+       RETURNING *`,
+      [data.player_guest_id, data.guest_session.token_hash, data.guest_session.expires_at]
+    )
+    if (!createdSession.rows[0])
+      throw new AppError(403, 'Guest identity is already claimed', 'GAME_FORBIDDEN')
+  }
+
   const inserted = await tx.query<PlayerSessionRow>(
     `INSERT INTO player_sessions
        (game_session_id, player_id, player_guest_id, player_name, player_avatar, lives)
