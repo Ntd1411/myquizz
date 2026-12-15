@@ -287,9 +287,9 @@ export const joinPlayerSession = async (data: {
     const claimed = await tx.query<{ claimed: boolean }>(
       `SELECT (
          EXISTS (SELECT 1 FROM guest_sessions WHERE guest_id = $1::uuid)
-         OR EXISTS (SELECT 1 FROM player_sessions WHERE player_guest_id = $1)
+         OR EXISTS (SELECT 1 FROM player_sessions WHERE player_guest_id = $2::varchar)
        ) AS claimed`,
-      [data.player_guest_id]
+      [data.player_guest_id, data.player_guest_id]
     )
     if (claimed.rows[0]?.claimed)
       throw new AppError(403, 'Guest identity is already claimed', 'GAME_FORBIDDEN')

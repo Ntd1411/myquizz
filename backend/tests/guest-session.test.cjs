@@ -47,9 +47,11 @@ function createHarness() {
       return { rows: room ? [room] : [] }
     }
     if (sql.includes('EXISTS (SELECT 1 FROM guest_sessions WHERE guest_id = $1::uuid)')) {
-      const guestId = params[0]
-      const claimed = guestSessions.has(guestId) ||
-        playerSessions.some(row => row.player_guest_id === guestId)
+      assert.match(sql, /player_guest_id = \$2::varchar/)
+      const [uuidParam, varcharParam] = params
+      assert.equal(uuidParam, varcharParam)
+      const claimed = guestSessions.has(uuidParam) ||
+        playerSessions.some(row => row.player_guest_id === varcharParam)
       return { rows: [{ claimed }] }
     }
     if (sql.includes('SELECT * FROM player_sessions') && sql.includes('player_guest_id = $3')) {
