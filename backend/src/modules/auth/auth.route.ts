@@ -5,21 +5,25 @@ import {
   registerSchema
 } from './auth.schema.js'
 import { login, register, refreshToken, logout, googleCallback, googleRedirect, googleOneTap } from './auth.controller.js'
-import { authRateLimiter } from '../../shared/middlewares/rate.limit.middleware.js'
+import {
+  authLoginRateLimiter,
+  authOAuthRateLimiter,
+  authRefreshRateLimiter
+} from '../../shared/middlewares/rate.limit.middleware.js'
 import { authMiddleware } from './auth.middleware.js'
 
 export const authRouter: Router = Router()
 
-authRouter.post('/login', validateBody(loginSchema), authRateLimiter, login)
+authRouter.post('/login', validateBody(loginSchema), authLoginRateLimiter, login)
 
-authRouter.post('/register', validateBody(registerSchema), authRateLimiter, register)
+authRouter.post('/register', validateBody(registerSchema), authLoginRateLimiter, register)
 
-authRouter.post('/refresh', authRateLimiter, refreshToken)
+authRouter.post('/refresh', authRefreshRateLimiter, refreshToken)
 
 authRouter.post('/logout', authMiddleware, logout)
 
 authRouter.get('/google', googleRedirect)
 
-authRouter.get('/google/callback', authRateLimiter, googleCallback)
+authRouter.get('/google/callback', authOAuthRateLimiter, googleCallback)
 
-authRouter.post('/google/one-tap', authRateLimiter, googleOneTap)
+authRouter.post('/google/one-tap', authOAuthRateLimiter, googleOneTap)
