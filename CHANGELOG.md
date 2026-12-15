@@ -2,6 +2,15 @@
 
 Thời gian ghi theo GMT+7 (UTC+07:00). Ghi công việc thực tế đã hoàn thành; kế hoạch chưa triển khai nằm trong tài liệu riêng.
 
+## 2026-12-15 15:07:14 GMT+7
+
+### Tách và nới ngưỡng rate limiter cho auth
+
+- Tách `authRateLimiter` dùng chung thành 3 limiter độc lập theo IP (`byIp: true`, `fallbackOnRedisError: true`): `authLoginRateLimiter` (15 req / 2 phút, `skipSuccessfulRequests: true` cho `POST /login` và `POST /register`, giữ alias `authRateLimiter` tương thích ngược), `authRefreshRateLimiter` (30 req / 1 phút cho `POST /refresh`) và `authOAuthRateLimiter` (20 req / 2 phút cho `GET /google/callback`, `POST /google/one-tap`).
+- Hỗ trợ rollback bộ đếm RAM `fallbackAttempts` trong `res.once('finish')` khi Redis không sẵn sàng và response thỏa `skipSuccessfulRequests` hoặc `skipFailedRequests`.
+- Thêm 5 unit test trong `backend/tests/rate-limit.test.cjs` kiểm tra tách bucket `/login`–`/refresh`, bỏ qua quota với phản hồi 2xx, trả `429 RATE_LIMITED` khi vượt ngưỡng và fallback RAM khi Redis down.
+- Xác minh: chạy `pnpm lint` và `pnpm test` (`pnpm build` + 60/60 test backend) đều qua.
+
 ## 2026-12-15 15:06:06 GMT+7
 
 ### Thêm cấu hình Android App Links (`assetlinks.json`)
